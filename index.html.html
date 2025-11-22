@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Double Wheel Picker — Local Storage Save</title>
+<style>
+  body { font-family: sans-serif; text-align:center; background-color: #f0f0f0; }
+  
+  .wheel-container { position: relative; display:inline-block; margin:20px; background-color: white; border-radius: 20px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); padding: 10px; }
+  /* ลบ transition ออกจาก canvas เพื่อให้แอนิเมชันควบคุมโดย requestAnimationFrame เท่านั้น */
+  canvas { border-radius:50%; box-shadow: 0 0 10px rgba(0,0,0,0.2); } 
+  #controls { margin-top:20px; }
+
+  /* เข็มชี้ (Pointer) สีดำ ปลายแหลมชี้เข้าด้านใน */
+  .pointer { 
+    position: absolute; 
+    top: 10px; 
+    left: 50%; 
+    transform: translateX(-50%); 
+    width: 0; 
+    height: 0; 
+    border-left: 15px solid transparent; 
+    border-right: 15px solid transparent; 
+    border-top: 30px solid black; 
+    box-shadow: 0 3px 5px rgba(0,0,0,0.3);
+    z-index: 10; 
+  }
+
+  /* ------------------------------------------------------------------- */
+  /* สไตล์สำหรับ Modal ประกาศรางวัล (UI) */
+  #winnerModal {
+    display: none; 
+    position: fixed; 
+    z-index: 20; 
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+    background-color: rgba(0,0,0,0.7); 
+    padding-top: 60px;
+    backdrop-filter: blur(5px);
+  }
+
+  .modal-content {
+    background-color: #fefefe;
+    margin: 5% auto; 
+    padding: 30px;
+    border: 1px solid #888;
+    width: 80%;
+    max-width: 500px;
+    border-radius: 15px;
+    box-shadow: 0 5px 15px rgba(0,0,0,0.3);
+    text-align: center;
+    animation: fadeIn 0.5s;
+    pointer-events: auto;
+  }
+  
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(-50px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  
+  .winner-text {
+    font-size: 28px;
+    color: #4CAF50;
+    margin-bottom: 10px;
+    font-weight: bold;
+  }
+
+  .prize-text {
+    font-size: 36px;
+    font-weight: bold;
+    color: #ff9800;
+    text-shadow: 2px 2px 4px rgba(0,0,0,0.2);
+  }
+  
+  button {
+    padding: 10px 20px;
+    font-size: 16px;
+    cursor: pointer;
+    border: none;
+    border-radius: 5px;
+    background-color: #007bff;
+    color: white;
+  }
+  
+  button:hover {
+    background-color: #0056b3;
+  }
+  
+  /* เพิ่มสไตล์สำหรับปุ่มล้างข้อมูล */
+  #clearDataButton {
+    background-color: #dc3545;
+    margin-left: 10px;
+  }
+  #clearDataButton:hover {
+    background-color: #c82333;
+  }
+</style>
+</head>
+<body>
+<h1>Double Wheel Picker (Local Storage Save)</h1>
+
+<div class="wheel-container">
+  <canvas id="wheel1" width="350" height="350"></canvas>
+  <div class="pointer"></div>
+</div>
+<div class="wheel-container">
+  <canvas id="wheel2" width="350" height="350"></canvas>
+  <div class="pointer"></div>
+</div>
+
+<div id="controls">
+  <button onclick="spinBoth()">หมุนทั้งสองวงล้อ</button>
+  <button id="clearDataButton" onclick="clearData()">ล้างข้อมูลที่บันทึกไว้</button>
+</div>
+
+<h3>เพิ่มชื่อ (วงล้อแรก)</h3>
+<input id="nameInput" placeholder="พิมพ์ชื่อ" />
+<button onclick="addName()">เพิ่มชื่อ</button>
+
+<h3>เพิ่มของรางวัล (วงล้อที่สอง)</h3>
+<input id="itemInput" placeholder="ของรางวัล" />
+<button onclick="addItem()">เพิ่มของรางวัล</button>
+
+<audio id="spinSound" src="https://assets.mixkit.co/active_storage/sfx/2000/2000-preview.mp3"></audio>
+<audio id="winSound" src="https://assets.mixkit.co/active_storage/sfx/2019/2019-preview.mp3"></audio>
+
+<div id="winnerModal" onclick="this.style.display='none'">
+  <div class="modal-content" onclick="event.stopPropagation()">
+    <span class="close-button" onclick="document.getElementById('winnerModal').style.display='none'">&times;</span>
+    <h2>🎉 ผู้โชคดี! 🎉</h2>
+    <div class="winner-text" id="modalWinnerName"></div>
+    <p>ได้รับ</p>
+    <div class="prize-text" id="modalPrizeItem"></div>
+    <button style="margin-top: 20px; padding: 10px 20px; font-size: 18px;" onclick="document.getElementById('winnerModal').style.display='none'">ตกลง</button>
+  </div>
+</div>
+
+<script>
+// กำหนด Key สำหรับ Local Storage
+const NAME_STORAGE_KEY = 'wheelNames';
+const ITEM_STORAGE_KEY = 'wheelItems';
+
+let names = []; // จะถูกโหลดค่าใน loadData()
+let items = []; // จะถูกโหลดค่าใน loadData()
+let historyList = [];
+let rotationId; 
+
+// --------------------------------------------------------------------
+// ฟังก์ชันจัดการ Local Storage
+// --------------------------------------------------------------------
+function saveData() {
+    localStorage.setItem(NAME_STORAGE_KEY, JSON.stringify(names));
+    localStorage.setItem(ITEM_STORAGE_KEY, JSON.stringify(items));
+}
+
+function loadData() {
+    const storedNames = localStorage.getItem(NAME_STORAGE_KEY);
+    const storedItems = localStorage.getItem(ITEM_STORAGE_KEY);
+    
+    // 1. ตรวจสอบ URL Parameter สำหรับชื่อ (ให้สิทธิ์สูงสุด)
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlNames = urlParams.getAll('name').map(name => decodeURIComponent(name));
+
+    if (urlNames.length > 0) {
+        // ถ้ามีชื่อใน URL ให้ใช้ค่านั้น และบันทึกไว้ใน Local Storage ด้วย
+        names = urlNames;
+        saveData();
+    } else if (storedNames) {
+        // ถ้าไม่มีใน URL ให้โหลดจาก Local Storage
+        names = JSON.parse(storedNames);
+    } else {
+        // ถ้าไม่มีเลย ให้ใช้ค่าเริ่มต้น
+        names = ["ตัวอย่าง1", "ตัวอย่าง2", "ตัวอย่าง3"];
+    }
+
+    // 2. โหลดรายการของรางวัล (จาก Local Storage หรือค่าเริ่มต้น)
+    if (storedItems) {
+        items = JSON.parse(storedItems);
+    } else {
+        items = ["รางวัลA", "รางวัลB", "รางวัลC"];
+    }
+}
+
+function clearData() {
+    if (confirm("คุณแน่ใจหรือไม่ว่าต้องการล้างชื่อและของรางวัลทั้งหมดที่บันทึกไว้?")) {
+        localStorage.removeItem(NAME_STORAGE_KEY);
+        localStorage.removeItem(ITEM_STORAGE_KEY);
+        // โหลดหน้าเว็บใหม่เพื่อรีเซ็ตสถานะ
+        window.location.reload(); 
+    }
+}
+// --------------------------------------------------------------------
+
+
+function drawWheel(canvasId, data) {
+  const canvas = document.getElementById(canvasId);
+  const ctx = canvas.getContext("2d");
+  const cx = canvas.width / 2;
+  const cy = canvas.height / 2;
+  const radius = 150;
+  const slice = (2 * Math.PI) / (data.length || 0.00001); 
+
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  if (data.length === 0) {
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#aaa";
+      ctx.font = "20px sans-serif";
+      ctx.fillText("เพิ่มรายการ", cx, cy);
+      return;
+  }
+  
+  data.forEach((text, i) => {
+    const start = i * slice;
+    const end = start + slice;
+
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, radius, start, end);
+    ctx.fillStyle = `hsl(${i * 50}, 80%, 70%)`;
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(start + slice/2);
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#000";
+    ctx.font = "16px sans-serif";
+    ctx.fillText(text, radius - 10, 5);
+    ctx.restore();
+  });
+}
+
+function smoothRotation(){
+  const now = Date.now();
+  document.getElementById('wheel1').style.transform = `rotate(${(now/200) % 360}deg)`;
+  document.getElementById('wheel2').style.transform = `rotate(${(now/220) % 360}deg)`;
+  rotationId = requestAnimationFrame(smoothRotation);
+}
+
+function addName() {
+  let n = document.getElementById("nameInput").value.trim();
+  if (!n) return;
+  names.push(n);
+  drawWheel("wheel1", names);
+  document.getElementById("nameInput").value = "";
+  saveData(); // **บันทึกข้อมูล**
+}
+
+function addItem() {
+  let n = document.getElementById("itemInput").value.trim();
+  if (!n) return;
+  items.push(n);
+  drawWheel("wheel2", items);
+  document.getElementById("itemInput").value = "";
+  saveData(); // **บันทึกข้อมูล**
+}
+
+function speak(text) {
+  let msg = new SpeechSynthesisUtterance(text);
+  msg.lang = "th-TH";
+  speechSynthesis.speak(msg);
+}
+
+function showWinnerModal(winnerName, prizeItem) {
+  document.getElementById('modalWinnerName').innerText = winnerName;
+  document.getElementById('modalPrizeItem').innerText = prizeItem;
+  document.getElementById('winnerModal').style.display = 'block';
+}
+
+function spinBoth() {
+  if (names.length === 0 || items.length === 0) {
+    alert("กรุณาเพิ่มชื่อและของรางวัลก่อนหมุนวงล้อ");
+    return;
+  }
+  
+  cancelAnimationFrame(rotationId);
+  document.getElementById('wheel1').style.transform = '';
+  document.getElementById('wheel2').style.transform = '';
+
+  document.getElementById("spinSound").play();
+
+  let finishedCount = 0;
+  let winner1, winner2, i1, i2;
+  
+  function checkFinished() {
+    if (finishedCount === 2) {
+      setTimeout(() => {
+        document.getElementById("winSound").play();
+        setTimeout(() => {
+          speak(`ผู้โชคดี ${winner1} ได้รับ ${winner2}`);
+          showWinnerModal(winner1, winner2);
+        }, 500);
+      }, 2000); 
+
+      historyList.push({ name: winner1, prize: winner2, time: new Date() });
+
+      if (names.length > 0) {
+        names.splice(i1, 1);
+        drawWheel("wheel1", names);
+      }
+      if (items.length > 0) {
+        items.splice(i2, 1);
+        drawWheel("wheel2", items);
+      }
+      
+      saveData(); // **บันทึกข้อมูลหลังลบผู้ชนะ**
+      rotationId = requestAnimationFrame(smoothRotation); 
+    }
+  }
+
+  spinWheel("wheel1", names, (w1, idx1) => {
+    winner1 = w1;
+    i1 = idx1;
+    finishedCount++;
+    checkFinished(); 
+  });
+
+  spinWheel("wheel2", items, (w2, idx2) => {
+    winner2 = w2;
+    i2 = idx2;
+    finishedCount++;
+    checkFinished(); 
+  });
+}
+
+function spinWheel(canvasId, data, callback) {
+  const canvas = document.getElementById(canvasId);
+  if (data.length === 0) return; 
+  
+  const extraRot = 1440 + Math.random()*1440; 
+  const duration = 5000 + Math.random()*2000; 
+  const start = performance.now();
+
+  function step(now){
+    const elapsed = now - start;
+    const t = Math.min(elapsed/duration, 1);
+    
+    // Power of 4 Easing Function
+    const ease = 1 - Math.pow(1 - t, 4); 
+    const current = extraRot * ease;
+    canvas.style.transform = `rotate(${current}deg)`;
+    
+    if(t < 1){
+      requestAnimationFrame(step);
+    } else {
+      const final = current % 360;
+      const sliceAngle = 360/data.length;
+      
+      let index = Math.floor(((360 - final) % 360) / sliceAngle);
+      
+      if(index < 0) index += data.length; 
+      
+      callback(data[index], index);
+    }
+  }
+  requestAnimationFrame(step);
+}
+
+// *** เริ่มต้นการทำงาน: โหลดข้อมูลและเริ่มแอนิเมชัน ***
+loadData(); // **โหลดข้อมูลที่บันทึกไว้**
+drawWheel("wheel1", names);
+drawWheel("wheel2", items);
+rotationId = requestAnimationFrame(smoothRotation);
+</script>
+</body>
+</html>
